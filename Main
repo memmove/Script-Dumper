@@ -1,0 +1,125 @@
+local ignore_empty_scripts = true
+local randomize_name = false   -- Set to true if you get duplicate name errors
+local prefix = "scripts_" .. tostring(game.PlaceId)
+
+local CoreGui = game:FindFirstChild("CoreGui")
+local CorePackages = game:FindFirstChild("CorePackages")
+
+local decomp_idx = 0
+local scripts = {}
+local tree = {}
+
+-- Invalid filename characters
+local invalid_chars = {"\\", ":", "*", "?", "\"", "<", ">", "|", string.char(127)}
+for i = 0, 32 do table.insert(invalid_chars, string.char(i)) end
+for i = 128, 255 do table.insert(invalid_chars, string.char(i)) end
+
+local function makevalid(str)
+    for _, c in ipairs(invalid_chars) do
+        str = str:gsub(c, "_")
+    end
+    return str
+end
+
+local function gatherscripts(inst)
+    if inst:IsA("LuaSourceContainer") and not (CoreGui and inst:IsDescendantOf(CoreGui)) and not (CorePackages and inst:IsDescendantOf(CorePackages)) then
+        table.insert(scripts, inst)
+    end
+    for _, child in ipairs(inst:GetChildren()) do
+        gatherscripts(child)
+    end
+end
+
+-- Gather scripts
+for _, v in ipairs(getnilinstances()) do
+    gatherscripts(v)
+end
+gatherscripts(game)
+
+print("Found " .. #scripts .. " scripts")
+
+-- Build hierarchy tree
+for _, v in ipairs(scripts) do
+    local fullName = v:GetFullName()
+    local split = string.split(fullName, ".")
+    local slen = #split
+
+    if #split > 1 then
+        -- Find top-level parent
+        local current = v
+        while current.Parent do
+            current = current.Parent
+        end
+        local topName = current.Name
+
+        if not tree[topName] then
+            tree[topName] = {}
+        end
+
+        local ct = tree[topName]
+        for i = 2, slen - 1 do
+            local s = split[i]
+            if not ct[s] then
+                ct[s] = {}
+            end
+            ct = ct[s]
+        end
+
+        local filename = v.Name .. "." .. v.ClassName .. ".lua"
+        if randomize_name then
+            filename = v:GetDebugId() .. "_" .. filename
+        end
+
+        if not randomize_name and ct[filename] then
+            warn("Duplicate:", fullName)
+        end
+        ct[filename] = v
+    else
+        -- Direct under root (rare)
+        local filename = v.Name .. "." .. v.ClassName .. ".lua"
+        if randomize_name then filename = v:GetDebugId() .. "_" .. filename end
+        tree[filename] = v
+    end
+end
+
+-- Walk and save
+local function walk_tree(t, path)
+    for name, val in pairs(t) do
+        local clean_name = makevalid(name)
+        local current_path = path
+
+        if typeof(val) == "table" then
+            walk_tree(val, current_path .. "/" .. clean_name)
+        elseif typeof(val) == "Instance" then
+            if current_path == "" then current_path = "/" end
+
+            decomp_idx += 1
+            print("[" .. decomp_idx .. "/" .. #scripts .. "] " .. val:GetFullName())
+
+            local success, src = pcall(function()
+                return decompile(val)  -- ← Use your own decompiler here
+            end)
+
+            if not success or not src then
+                warn("Failed to decompile:", val:GetFullName())
+                continue
+            end
+
+            if ignore_empty_scripts and #src < 150 then
+                print("Skipped empty:", val:GetFullName())
+                continue
+            end
+
+            local full_folder = prefix .. current_path
+            if not isfolder(full_folder) then
+                makefolder(full_folder)
+            end
+
+            local file_path = full_folder .. "/" .. clean_name
+            writefile(file_path, src)
+        end
+    end
+end
+
+walk_tree(tree, "")
+print("Dump finished! Check folder: " .. prefix)
